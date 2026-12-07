@@ -7,6 +7,7 @@ import { getRefreshMeta, setRefreshMeta } from "../../src/db/refresh-meta";
 import { queryDailyMetrics } from "../../src/db/daily-metrics";
 import type { Collector, CollectorResult, SourceData } from "../../src/shared/types";
 import { emptySourceData } from "../../src/shared/types";
+import { utcDaysAgo } from "../../src/shared/dates";
 import type { RuntimeConfig } from "../../src/config/types";
 
 const baseConfig: RuntimeConfig = {
@@ -62,13 +63,17 @@ function ctx(owner: ReturnType<typeof openMemoryDatabase>, collectors: Collector
 describe("refresh runner", () => {
   test("successful refresh persists latest_state, snapshots, daily metrics, metadata", async () => {
     const owner = openMemoryDatabase();
+    // Relative stub day: runRefresh ends with runRetention (90-day daily-metrics
+    // window), so a fixed stub date decays out of the window and the row is
+    // pruned the moment it is written. utcDaysAgo keeps the test forevergreen.
+    const day = utcDaysAgo(1);
     const hermes = stubCollector("hermes", {
       data: {
         usage: {
           source: "hermes",
           periodDays: 30,
           byDay: [
-            { date: "2026-07-31", sessions: 5, messages: 100, tokensInput: 1000, tokensOutput: 100, tokensCacheRead: 0, tokensCacheWrite: 0, tokensReasoning: 0, cost: 2.5 },
+            { date: day, sessions: 5, messages: 100, tokensInput: 1000, tokensOutput: 100, tokensCacheRead: 0, tokensCacheWrite: 0, tokensReasoning: 0, cost: 2.5 },
           ],
           byModel: [{ model: "m1", provider: "p1", sessions: 5, messages: 100, inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, cost: 2.5 }],
         },
@@ -78,7 +83,7 @@ describe("refresh runner", () => {
     expect(out.status).toBe("success");
     const state = getLatestState(owner.db, "hermes");
     expect(state).not.toBeNull();
-    const rows = queryDailyMetrics(owner.db, { from: "2026-07-31", to: "2026-07-31" });
+    const rows = queryDailyMetrics(owner.db, { from: day, to: day });
     expect(rows.length).toBeGreaterThan(0);
     expect(getRefreshMeta(owner.db, "last_success_at")).not.toBeNull();
     owner.close();
@@ -86,6 +91,7 @@ describe("refresh runner", () => {
 
   test("per-day model breakdowns reach daily_metrics but are stripped from snapshots", async () => {
     const owner = openMemoryDatabase();
+    const day = utcDaysAgo(1); // relative stub day — see retention note above
     const hermes = stubCollector("hermes", {
       data: {
         usage: {
@@ -93,7 +99,7 @@ describe("refresh runner", () => {
           periodDays: 30,
           byDay: [
             {
-              date: "2026-07-31", sessions: 5, messages: 100, tokensInput: 1000, tokensOutput: 100,
+              date: day, sessions: 5, messages: 100, tokensInput: 1000, tokensOutput: 100,
               tokensCacheRead: 0, tokensCacheWrite: 0, tokensReasoning: 0, cost: 2.5,
               byModel: [{ model: "DeepSeek-V4-Pro", provider: "custom", sessions: 5, messages: null, inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, cost: 2.5 }],
             },
@@ -106,7 +112,7 @@ describe("refresh runner", () => {
     expect(out.status).toBe("success");
 
     // daily_metrics carries the per-day per-model history (tags = model name).
-    const modelRows = queryDailyMetrics(owner.db, { from: "2026-07-31", to: "2026-07-31", metric: "model.sessions" });
+    const modelRows = queryDailyMetrics(owner.db, { from: day, to: day, metric: "model.sessions" });
     expect(modelRows.length).toBe(1);
     expect(modelRows[0].tags.model).toBe("DeepSeek-V4-Pro");
     expect(modelRows[0].value).toBe(5);
@@ -208,9 +214,10 @@ describe("refresh runner", () => {
 
   test("github refresh persists latest_state + daily metrics but no snapshots", async () => {
     const owner = openMemoryDatabase();
+    const day = utcDaysAgo(1); // relative stub day — see retention note above
     const run = {
       id: "w1", name: "ci", status: "completed", conclusion: "success",
-      createdAt: "2026-09-01T00:00:00Z", completedAt: "2026-09-01T00:01:00Z",
+      createdAt: `${day}T00:00:00Z`, completedAt: `${day}T00:01:00Z`,
       headSha: "a".repeat(40), repo: "o/r", repoKey: "github:o/r",
       branch: "main", workflowName: "ci", url: "https://example.com/w1",
     };
@@ -228,7 +235,7 @@ describe("refresh runner", () => {
     expect(out.status).toBe("success");
     // latest_state + daily metrics still written
     expect(getLatestState(owner.db, "github")).not.toBeNull();
-    expect(queryDailyMetrics(owner.db, { from: "2026-09-01", to: "2026-09-01" }).length).toBeGreaterThan(0);
+    expect(queryDailyMetrics(owner.db, { from: day, to: day }).length).toBeGreaterThan(0);
     // …but no snapshot row for github
     const n = (owner.db.query("SELECT COUNT(*) AS n FROM snapshots WHERE source='github'").get() as { n: number }).n;
     expect(n).toBe(0);

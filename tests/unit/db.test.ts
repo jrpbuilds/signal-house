@@ -13,6 +13,7 @@ import { setPricingCachePath, resetPricingCache } from "../../src/server/model-p
 import { runRetention } from "../../src/db/retention";
 import { SCHEMA_VERSION } from "../../src/db/schema";
 import type { RuntimeConfig } from "../../src/config/types";
+import { utcDaysAgo } from "../../src/shared/dates";
 
 const baseConfig: RuntimeConfig = {
   dev: false,
@@ -200,15 +201,19 @@ describe("database", () => {
     const old = Date.now() - 100 * 86_400_000;
     insertSnapshot(owner2.db, "github", old, {});
     insertSnapshot(owner2.db, "github", Date.now(), {});
-    replaceDayForSource(owner2.db, "2026-01-01", "hermes", [{ date: "2026-01-01", metric: "sessions.total", value: 1, tags: {} }]);
-    replaceDayForSource(owner2.db, "2026-07-31", "hermes", [{ date: "2026-07-31", metric: "sessions.total", value: 2, tags: {} }]);
+    // Relative days: a fixed "kept" date decays out of the 90-day daily-metrics
+    // retention window as real time passes and the test flips red on its own.
+    const prunedDay = utcDaysAgo(100);
+    const keptDay = utcDaysAgo(1);
+    replaceDayForSource(owner2.db, prunedDay, "hermes", [{ date: prunedDay, metric: "sessions.total", value: 1, tags: {} }]);
+    replaceDayForSource(owner2.db, keptDay, "hermes", [{ date: keptDay, metric: "sessions.total", value: 2, tags: {} }]);
 
     const report = runRetention(owner2.db, { ...baseConfig, retention: { snapshotsDays: 30, dailyMetricsDays: 90 } });
     expect(report.prunedSnapshots).toBe(1);
     expect(latestSnapshot(owner2.db, "github")).not.toBeNull();
-    const remainingDays = queryDailyMetrics(owner2.db, { from: "2026-01-01", to: "2026-07-31" }).map((r) => r.date);
-    expect(remainingDays).not.toContain("2026-01-01");
-    expect(remainingDays).toContain("2026-07-31");
+    const remainingDays = queryDailyMetrics(owner2.db, { from: prunedDay, to: keptDay }).map((r) => r.date);
+    expect(remainingDays).not.toContain(prunedDay);
+    expect(remainingDays).toContain(keptDay);
     owner2.close();
   });
 });
